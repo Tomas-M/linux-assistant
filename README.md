@@ -49,6 +49,10 @@ cargo build --release --locked -p linux-assistant --bin linux-assistant
 
 The Windows executable includes the MSVC runtime. The optional configuration file is `%ProgramData%\linux-assistant\config`.
 
+## Browser language and startup
+
+The local server prints its URL immediately; settings and the browser UI download in parallel in the background. Until they are ready, the page shows a small local spinner and then opens the interface automatically. The native service sends its OS language as `Accept-Language`: Linux uses `LC_ALL`, then `LC_MESSAGES`, then `LANG`; Windows uses the preferred UI language. Restart the service after changing that preference. Missing or unsupported languages use English. The backend supplies translations; the browser language does not override the OS preference.
+
 ## Source updates
 
 This repository contains the client and its shared application protocol. It builds independently and does not include a backend implementation. Client source updates are published here automatically as complete snapshots; changes should be contributed through the application's maintainer.

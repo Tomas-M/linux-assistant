@@ -14,6 +14,18 @@ pub(crate) struct Local { account:Arc<std::sync::RwLock<Option<protocol::Account
 struct LocalError(anyhow::Error);
 type LocalResult = std::result::Result<Json<Value>,LocalError>;
 
+impl Local {
+    /// Download the OS-selected interface and branding in parallel, independently of any browser tab.
+    async fn load_interface(&self) {
+        self.live.0.send_modify(|view|view["backend_error"]=Value::Null);
+        let backend=self.auth.backend.clone();
+        let branding=crate::config::load(backend.clone(),self.brand.clone(),self.live.clone());
+        let interface=self.ui.load(&backend,&self.live);
+        let (_,result)=tokio::join!(branding,interface);
+        if let Err(error)=result { self.live.0.send_modify(|view|view["backend_error"]=json!(error.to_string())); }
+    }
+}
+
 impl<E: Into<anyhow::Error>> From<E> for LocalError {
     /// Surface local errors to the user without logging session-bearing request bodies.
     fn from(value: E) -> Self { Self(value.into()) }
@@ -84,11 +96,11 @@ pub async fn serve(backend:&str) -> Result<()> {
     let engine=Engine::open(backend).await?;
     let brand=Arc::new(crate::config::Brand::default());
     let ui=Arc::new(crate::ui::Store::default());
-    // Complete startup downloads before the launcher can obtain a ready health response and print its URL.
-    crate::config::load(backend.into(),brand.clone(),engine.live.clone()).await;
-    if let Err(error)=ui.load(backend,&engine.live).await { engine.live.0.send_modify(|view|view["backend_error"]=json!(error.to_string())); }
     let processes=engine.processes.clone();
     let state=Local { account:engine.account.clone(),downloads:Arc::new(crate::downloads::Downloads::default()),brand,ui,auth:engine.auth.clone(),media:engine.media.clone(),controls:engine.controls.clone(),live:engine.live.clone(),full_access:engine.full_access.clone(),engine:Arc::new(Mutex::new(engine)),processes:processes.clone(),connection,stop:Arc::new(Notify::new()) };
+    // Readiness and the URL are available while both startup downloads run in the background.
+    let startup_state=state.clone();
+    let startup=tokio::spawn(async move { startup_state.load_interface().await; });
     let stop=state.stop.clone();
     let controls=state.controls.clone();
     let signal=async {
@@ -108,6 +120,7 @@ pub async fn serve(backend:&str) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+    startup.abort();
     Ok(())
 }
 
@@ -115,6 +128,8 @@ pub async fn serve(backend:&str) -> Result<()> {
 fn router(state: Local) -> Router {
     Router::new()
         .route("/",get(crate::ui::index)).route("/ui/{version}/{*path}",get(crate::ui::asset))
+        .route("/loading.js",get(crate::ui::loading_script)).route("/loading.css",get(crate::ui::loading_style))
+        .route("/api/ui",get(|State(state):State<Local>|async move { Json(json!({"ready":state.ui.ready() && !state.brand.metadata().is_null(),"error":state.live.0.borrow()["backend_error"]})) }))
         .route("/branding/{key}",get(brand_image))
         .route("/api/configuration/retry",post(retry_configuration))
         .route("/api/bootstrap",get(|State(state):State<Local>|async move { Json(json!({"bridge":protocol::Bridge::current(),"client_version":env!("CARGO_PKG_VERSION"),"brand":state.brand.metadata(),"providers":state.brand.providers()})) }))
@@ -172,9 +187,8 @@ async fn brand_image(State(state):State<Local>,axum::extract::Path(key):axum::ex
 
 /// An explicit reconnect retries an unsuccessful startup without reloading settings already in use.
 async fn retry_configuration(State(state):State<Local>)->Json<Value> {
-    let backend=state.live.0.borrow()["state"]["settings"]["backend"].as_str().unwrap().to_owned();
-    crate::config::load(backend,state.brand.clone(),state.live).await;
-    Json(json!({"providers":state.brand.providers()}))
+    tokio::spawn(async move { state.load_interface().await; });
+    Json(json!({"retrying":true}))
 }
 
 /// Keep the local API accessible to local users while rejecting unrelated websites and DNS rebinding.
@@ -382,6 +396,40 @@ async fn stop(State(state): State<Local>) -> Json<Value> { state.stop.notify_one
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    /// Health and the spinner are usable before downloads finish; the selected locale is sent without a browser.
+    #[tokio::test]
+    async fn background_interface_startup()->Result<()> {
+        use sha2::{Digest,Sha256};
+        let content=base64::Engine::encode(&base64::engine::general_purpose::STANDARD,"<html lang=\"ja\"><title>{{APP_NAME}}</title>ready</html>");
+        let version=format!("{:x}",Sha256::digest(format!("/index.html\0text/html\0{content}\0").as_bytes()));
+        let document=json!({"bridge_api":protocol::BRIDGE_API,"version":version,"files":{"/index.html":{"content_type":"text/html","content":content}}});
+        let started=Arc::new(Notify::new()); let release=Arc::new(Notify::new()); let language=Arc::new(std::sync::Mutex::new(String::new()));
+        let (download_started,download_release,download_language)=(started.clone(),release.clone(),language.clone());
+        let backend=Router::new().route("/v1/client-ui",get(move|headers:axum::http::HeaderMap| {
+            let (started,release,language,document)=(download_started.clone(),download_release.clone(),download_language.clone(),document.clone());
+            async move { *language.lock().unwrap()=headers[header::ACCEPT_LANGUAGE].to_str().unwrap().into(); started.notify_one(); release.notified().await; Json(document) }
+        })).route("/v1/client-config",get(||async { Json(json!({"name":"Test assistant","images":{},"default_theme":"light"})) }))
+            .route("/v1/auth/providers",get(||async { Json(json!({"email_enabled":true,"providers":[]})) }));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await?; let origin=format!("http://{}",listener.local_addr()?);
+        let server=tokio::spawn(async move { axum::serve(listener,backend).await.unwrap(); });
+        let engine=Engine::open(&origin).await?;
+        let local=Local { account:engine.account.clone(),downloads:Arc::new(crate::downloads::Downloads::default()),brand:Arc::new(crate::config::Brand::default()),ui:Arc::new(crate::ui::Store::default()),auth:engine.auth.clone(),media:engine.media.clone(),controls:engine.controls.clone(),live:engine.live.clone(),full_access:engine.full_access.clone(),processes:engine.processes.clone(),engine:Arc::new(Mutex::new(engine)),connection:Connection { url:"http://127.0.0.1:1234".into() },stop:Arc::new(Notify::new()) };
+        let router=router(local.clone()); let startup=tokio::spawn(async move { local.load_interface().await; });
+        tokio::time::timeout(Duration::from_secs(5),started.notified()).await?;
+        let request=||Request::builder().header(header::HOST,"127.0.0.1:1234");
+        let health=tokio::time::timeout(Duration::from_secs(1),router.clone().oneshot(request().uri("/api/health").body(Body::empty())?)).await??;
+        assert_eq!(health.status(),StatusCode::OK);
+        let page=router.clone().oneshot(request().uri("/").body(Body::empty())?).await?;
+        let page=axum::body::to_bytes(page.into_body(),65536).await?;
+        assert!(std::str::from_utf8(&page)?.contains("/loading.js")); assert!(!language.lock().unwrap().is_empty());
+        release.notify_one(); tokio::time::timeout(Duration::from_secs(5),startup).await??;
+        let page=router.oneshot(request().uri("/").body(Body::empty())?).await?;
+        let page=axum::body::to_bytes(page.into_body(),65536).await?;
+        assert!(std::str::from_utf8(&page)?.contains("Test assistant")); assert!(!std::str::from_utf8(&page)?.contains("/loading.js"));
+        server.abort();
+        Ok(())
+    }
 
     /// Process polling and tree cancellation must work while a command holds the conversation lock.
     #[tokio::test]

@@ -1,0 +1,9 @@
+:root { color-scheme:light dark; }
+body { margin:0; font:16px/1.5 system-ui,sans-serif; }
+main { min-height:100dvh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:20px; padding:24px; box-sizing:border-box; }
+.spinner { width:28px; height:28px; border:3px solid #8884; border-top-color:#888; border-radius:50%; animation:spin .8s linear infinite; }
+p { max-width:42rem; text-align:center; overflow-wrap:anywhere; }
+button { font:24px system-ui; border:1px solid #8886; border-radius:8px; padding:4px 16px; background:none; color:inherit; cursor:pointer; }
+[hidden] { display:none!important; }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce) { .spinner { animation:none; } }
