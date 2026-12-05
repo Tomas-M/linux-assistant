@@ -155,7 +155,12 @@ pub struct Progress {
     pub compacted: Option<Vec<String>>,
     pub requests: Vec<Interaction>,
     pub credits:Option<i64>,
+    pub context:Option<ContextUsage>,
 }
+
+/// Latest model context occupancy, independent of cumulative billable token usage.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ContextUsage { pub tokens:u64,pub limit:Option<u64> }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ProgressText { pub id:String,pub item_id:String,pub kind:ProgressKind,pub completed:bool,pub text:String,pub data:Option<serde_json::Value> }

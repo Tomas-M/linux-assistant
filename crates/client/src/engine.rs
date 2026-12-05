@@ -151,7 +151,7 @@ impl Engine {
 
     /// A fresh chat clears pending approvals and retry state, keeping account settings.
     pub async fn new_chat(&mut self) -> Result<()> {
-        self.live.0.send_modify(|view| { for key in ["steps","runs","commands","steering","interactions"] { view[key]=json!([]); } view["tool_results"]=json!({}); view["activity"]=Value::Null; view["error"]=Value::Null; });
+        self.live.0.send_modify(|view| { for key in ["steps","runs","commands","steering","interactions"] { view[key]=json!([]); } view["tool_results"]=json!({}); view["activity"]=Value::Null; view["context"]=Value::Null; view["error"]=Value::Null; });
         self.media.clear();
         self.processes.clear_completed();
         self.session.conversation_id = Uuid::new_v4();
@@ -425,7 +425,7 @@ mod tests {
             async move {
                 let mut requests=seen.lock().unwrap();
                 requests.push(request.request_id);
-                let event=if requests.len()==1 { protocol::ChatEvent::Progress { progress:protocol::Progress { credits:None,requests:vec![],compacted:None,attempt:1,activity:None,text:"Partial 世界".into(),summaries:vec![] } } }
+                let event=if requests.len()==1 { protocol::ChatEvent::Progress { progress:protocol::Progress { context:None,credits:None,requests:vec![],compacted:None,attempt:1,activity:None,text:"Partial 世界".into(),summaries:vec![] } } }
                     else { protocol::ChatEvent::Complete { response:ChatResponse { task_credits:Some(1), progress:None, reply:protocol::AssistantReply { text:"Complete 世界".into() },credits:8,revision:request.base+request.messages.len()+1,steering:vec![] } } };
                 ([("content-type","text/event-stream")],format!("data: {}\n\n",serde_json::to_string(&event).unwrap()))
             }

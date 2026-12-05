@@ -8,7 +8,7 @@ pub struct Live(pub watch::Sender<Value>);
 
 impl Live {
     /// Keep one current view independently of the conversation lock for reconnecting browsers.
-    pub fn new() -> Self { Self(watch::channel(json!({"state":null,"busy":false,"activity":null,"error":null,"steps":[],"runs":[],"commands":[],"steering":[],"connections":{},"interactions":[],"tool_results":{},"brand":null,"backend_error":null})).0) }
+    pub fn new() -> Self { Self(watch::channel(json!({"state":null,"busy":false,"activity":null,"context":null,"error":null,"steps":[],"runs":[],"commands":[],"steering":[],"connections":{},"interactions":[],"tool_results":{},"brand":null,"backend_error":null})).0) }
 
     /// Publish durable conversation state without credentials or duplicated output logs.
     pub fn state(&self, state: Value) { self.0.send_modify(|view|view["state"]=state); }
@@ -29,6 +29,7 @@ impl Live {
     pub fn activity(&self, label: &str, progress: Option<protocol::Progress>) {
         self.0.send_modify(|view| {
             if let Some(progress)=&progress {
+                if let Some(context)=&progress.context { view["context"]=json!(context); }
                 let after=view["state"]["messages"].as_array().map_or(0,Vec::len);
                 let steps=view["steps"].as_array_mut().unwrap();
                 let mut compacted=progress.compacted.clone().unwrap_or_default();

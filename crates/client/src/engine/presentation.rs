@@ -39,6 +39,22 @@ impl Engine {
 mod tests {
     use super::*;
 
+    /// Command waits and completed turns retain context; only a fresh conversation clears it.
+    #[tokio::test]
+    async fn context_usage_survives_activity_and_resets_with_chat()->Result<()> {
+        let mut engine=Engine::open("http://127.0.0.1:8787").await?;
+        let context=protocol::ContextUsage { tokens:64000,limit:Some(128000) };
+        engine.live.activity("Thinking…",Some(protocol::Progress { context:Some(context.clone()),..Default::default() }));
+        engine.live.activity("Running command…",None);
+        engine.live.activity("Thinking…",Some(Default::default()));
+        assert_eq!(engine.live.0.borrow()["context"],json!(context));
+        engine.live.activity("Thinking…",Some(protocol::Progress { context:Some(protocol::ContextUsage { tokens:8000,limit:context.limit }),..Default::default() }));
+        assert_eq!(engine.live.0.borrow()["context"]["tokens"],8000);
+        engine.new_chat().await?;
+        assert!(engine.live.0.borrow()["context"].is_null());
+        Ok(())
+    }
+
     /// Stopping retains the preview only in local presentation state, without contaminating future model input.
     #[tokio::test]
     async fn stopped_preview_survives_refresh_and_next_task()->Result<()> {
